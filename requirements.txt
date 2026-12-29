@@ -1,8 +1,9 @@
-streamlit
-pandas
-numpy
-requests
-joblib
-scikit-learn
-tensorflow-cpu
-pulp
+streamlit==1.69.0
+pandas==3.1.2
+numpy==2.5.5
+requests==2.34.2
+joblib==1.6.0
+scikit-learn==1.7.2
+tensorflow-cpu==2.22.1
+keras==3.16.0
+pulp==3.3.2
