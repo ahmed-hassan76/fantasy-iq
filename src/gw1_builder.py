@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Callable
-import re
-import unicodedata
 
 import pandas as pd
 import pulp
@@ -27,17 +25,6 @@ def _emit_progress(
 ) -> None:
     if progress_callback is not None:
         progress_callback(max(0.0, min(1.0, value)), message)
-
-
-def _normalize_name(value: str) -> str:
-    if not isinstance(value, str):
-        return ""
-    value = unicodedata.normalize("NFKD", value)
-    value = value.encode("ascii", "ignore").decode("ascii")
-    value = value.lower().strip()
-    value = re.sub(r"[^a-z0-9\s]", "", value)
-    value = re.sub(r"\s+", " ", value)
-    return value
 
 
 def infer_previous_season_folder(today: datetime | None = None) -> str:
@@ -97,6 +84,12 @@ def build_previous_season_summary(
     if prev_df.empty:
         return pd.DataFrame()
 
+    if "code" not in prev_df.columns:
+        raise ValueError(
+            "Archived previous-season players_raw.csv has no 'code' column; "
+            "cannot match players across seasons."
+        )
+
     _log(f"Archived previous-season rows loaded: {len(prev_df)}", verbose)
     _emit_progress(progress_callback, 0.18, "Building previous-season summary table...")
 
@@ -113,8 +106,6 @@ def build_previous_season_summary(
         ).str.strip()
     else:
         prev_df["full_name"] = prev_df.get(web_name_col, "").astype(str)
-
-    prev_df["web_name_safe"] = prev_df.get(web_name_col, prev_df["full_name"]).astype(str)
 
     # Numeric fields
     numeric_defaults = {
@@ -163,14 +154,9 @@ def build_previous_season_summary(
     prev_df["value_efficiency"] = prev_df["total_points_sum"] / prev_df["final_value_prev"].replace(0, pd.NA)
     prev_df["value_efficiency"] = prev_df["value_efficiency"].fillna(0.0)
 
-    prev_df["match_key_full"] = prev_df["full_name"].map(_normalize_name)
-    prev_df["match_key_web"] = prev_df["web_name_safe"].map(_normalize_name)
-
     keep_cols = [
+        "code",
         "full_name",
-        "web_name_safe",
-        "match_key_full",
-        "match_key_web",
         "appearances",
         "total_points_sum",
         "total_points_avg",
@@ -192,19 +178,8 @@ def build_previous_season_summary(
 
     summary_df = prev_df[keep_cols].copy()
 
-    # Prefer best historical row if duplicate names somehow appear
-    summary_df = summary_df.sort_values(
-        ["match_key_full", "total_points_sum"],
-        ascending=[True, False]
-    ).drop_duplicates(subset=["match_key_full"], keep="first")
-
-    summary_web_df = summary_df.sort_values(
-        ["match_key_web", "total_points_sum"],
-        ascending=[True, False]
-    ).drop_duplicates(subset=["match_key_web"], keep="first")
-
     _emit_progress(progress_callback, 0.28, "Previous-season summary ready.")
-    return summary_df, summary_web_df
+    return summary_df
 
 
 def build_gw1_candidate_pool(
@@ -226,6 +201,7 @@ def build_gw1_candidate_pool(
 
     keep_cols = [
         "id",
+        "code",
         "web_name",
         "full_name",
         "position",
@@ -240,62 +216,28 @@ def build_gw1_candidate_pool(
     players_df = players_df.dropna(subset=["position", "price_m"]).copy()
     players_df = players_df[players_df["position"].isin(["GK", "DEF", "MID", "FWD"])].copy()
 
-    players_df["match_key_full"] = players_df["full_name"].fillna("").astype(str).map(_normalize_name)
-    players_df["match_key_web"] = players_df["web_name"].fillna("").astype(str).map(_normalize_name)
-
     _log(f"Current player pool size: {len(players_df)}", verbose)
     _emit_progress(progress_callback, 0.10, "Loading archived previous-season summary...")
 
-    summary_full_df, summary_web_df = build_previous_season_summary(
+    summary_df = build_previous_season_summary(
         season_folder=season_folder,
         progress_callback=progress_callback,
         verbose=verbose,
     )
 
-    # Match by full name first
-    merged_full = players_df.merge(
-        summary_full_df,
-        on="match_key_full",
-        how="left",
-        suffixes=("", "_prev"),
-    )
-
-    # For unmatched rows, try web_name fallback
-    unmatched_mask = merged_full["total_points_sum"].isna()
-    unmatched_current = merged_full.loc[unmatched_mask, players_df.columns].copy()
-
-    if not unmatched_current.empty:
-        merged_web = unmatched_current.merge(
-            summary_web_df,
-            on="match_key_web",
-            how="left",
-            suffixes=("", "_prev"),
+    if summary_df.empty:
+        raise ValueError(
+            "Previous-season summary is empty; cannot build the GW1 candidate pool."
         )
 
-        matched_cols = [
-            "appearances",
-            "total_points_sum",
-            "total_points_avg",
-            "total_points_std",
-            "minutes_sum",
-            "minutes_avg",
-            "goals_scored_sum",
-            "assists_sum",
-            "clean_sheets_sum",
-            "goals_conceded_sum",
-            "saves_sum",
-            "starts_sum",
-            "final_value_prev",
-            "points_per_minute",
-            "start_rate",
-            "minutes_per_appearance",
-            "value_efficiency",
-        ]
-
-        for col in matched_cols:
-            merged_full.loc[unmatched_mask, col] = merged_web[col].values
-
-    candidate_pool = merged_full.copy()
+    # FPL "code" is stable across seasons ("id" is not), so match on it only.
+    candidate_pool = players_df.merge(
+        summary_df,
+        on="code",
+        how="left",
+        suffixes=("", "_prev"),
+        validate="one_to_one",
+    )
 
     candidate_pool = candidate_pool.rename(
         columns={

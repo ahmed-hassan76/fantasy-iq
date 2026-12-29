@@ -23,6 +23,7 @@ def build_players_master_table(use_cache: bool = True) -> pd.DataFrame:
 
     keep_cols = [
         "id",
+        "code",
         "web_name",
         "full_name",
         "team",
